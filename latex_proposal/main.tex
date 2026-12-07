@@ -1,0 +1,611 @@
+
+%  Project Proposal --- Applied Machine Learning
+%  Department of Computer Engineering, KMUTT
+%  Compile with pdfLaTeX (Overleaf: upload this folder incl. )
+%  To show the university logo, place the file  images.png
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.2cm,headheight=14pt]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}          % Times New Roman text + math
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage[colorlinks=true,linkcolor=black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\setlist{itemsep=2pt,topsep=3pt}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\graphicspath{{}}
+\newcommand{\projectfigure}[2]{%
+  \IfFileExists{#2}{%
+    \includegraphics[width=#1\linewidth]{#2}%
+  }{%
+    \IfFileExists{figures/#2}{%
+      \includegraphics[width=#1\linewidth]{figures/#2}%
+    }{%
+      \fbox{\parbox[c][4cm][c]{0.85\linewidth}{\centering
+        Figure unavailable: \texttt{\detokenize{#2}}}}%
+    }%
+  }%
+}
+
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{12pt}{4pt}
+\titlespacing*{\subsection}{0pt}{8pt}{2pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Applied Machine Learning --- Project Proposal}
+\fancyhead[R]{\small KMUTT, Computer Engineering}
+\fancyfoot[C]{\small \thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\newcommand{\ours}{SemiMDP-DDQN}
+
+% =====================================================================
+\begin{document}
+
+% ---------------------------- Title page -----------------------------
+\pagenumbering{roman}
+\begin{titlepage}
+\centering
+\vspace*{0.6cm}
+\IfFileExists{images.png}{%
+  \includegraphics[height=3.6cm]{images.png}\par\vspace{0.6cm}}{%
+  \vspace{3.0cm}}
+{\Large\textbf{King Mongkut's University of Technology Thonburi}\par}
+\vspace{0.15cm}
+{\large Faculty of Engineering\par}
+{\large Department of Computer Engineering\par}
+\vspace{1.3cm}
+{\large Applied Machine Learning --- Final Project Proposal\par}
+\vspace{0.9cm}
+\rule{0.85\linewidth}{0.8pt}\par\vspace{0.35cm}
+{\LARGE\textbf{SemiMDP-DDQN: Duration-Aware Deep Reinforcement\\[4pt]
+Learning for Adaptive Traffic Signal Control}\par}
+\vspace{0.35cm}\rule{0.85\linewidth}{0.8pt}\par
+\vspace{2.0cm}
+{\large
+\begin{tabular}{r l}
+\textbf{Student Name:} & Ye Bhone Lin \\[10pt]
+\textbf{Student ID:}   & 69070701715 \\[10pt]
+\textbf{Instructor:}   & Asst. Prof. Dr. Jumpol Polvichai
+\\[10pt]
+\end{tabular}\par}
+\vfill
+{\large 11 December 2026\par}
+\end{titlepage}
+\pagenumbering{arabic}
+\small
+
+% ------------------------------ Abstract -----------------------------
+\begin{center}
+\textbf{\large Abstract}
+\end{center}
+\vspace{-4pt}
+Fixed-time traffic lights cannot adjust to rush hours or sudden changes in traffic direction.
+Reinforcement learning (RL) controllers can respond to live traffic, but existing methods still
+have clear limits: tabular Q-learning loses detail when queues grow long, while earlier deep RL
+models treat keeping the green light (5\,s) and switching phases (8\,s, including 3\,s of yellow)
+as equal steps and overlook the full time lost during switching. This proposal presents \ours{},
+a Double Deep Q-Network that uses a 10-feature state comparing the green and red lanes, discounts
+future rewards using each action's real duration, and penalizes waiting
+time, phase switches, and very long waits. Across 20 paired test seeds and five traffic scenarios,
+we compare \ours{} with fixed timing and adapted versions of Q-Learning, IntelliLight, and 3DQN.
+Across the four normal-to-heavy scenarios, \ours{} cuts average waiting time by up to 80.7\%
+compared with fixed timing, achieves the lowest overall average wait (6.25\,s, $p < 0.001$ vs.\
+all baselines), and ranks first on an unseen heavy-surge test (10.36\,s, 47.0\% lower than fixed
+timing, with 96.3\% of vehicles cleared). We also show a clear failure case: when traffic exceeds
+the intersection's physical capacity, all deep RL models switch too often and perform
+worse than fixed timing, showing why a fallback rule is needed for extreme congestion.
+\vspace{4pt}
+
+
+% =====================================================================
+\section{Introduction}
+% =====================================================================
+
+\subsection{Background and Motivation}
+Traffic congestion at signalized intersections is one of the main sources of delay in urban cities
+such as Bangkok. Most intersections still use \emph{fixed-time} plans, in which each direction
+receives a pre-set green period (for example, 25\,s for north--south and then 25\,s for east--west)
+regardless of how many vehicles are actually waiting. These plans work reasonably well when traffic
+is light and balanced, but they cannot react when one direction becomes much busier during a rush
+hour or when the dominant flow changes direction during the day. Green time is then given to
+almost empty approaches while long queues build up on the others, increasing travel time, fuel use
+and emissions. Furthermore, signal timings are usually divided into fixed intervals, so green and
+red durations can only be multiples of those intervals, which is inefficient in many
+situations~\cite{liang2019}. An adaptive controller that decides, from live sensor data, whether to
+keep or change the current green could reduce this waste considerably.
+
+\subsection{Problem Statement}
+Real-time traffic signal control requires deciding when to extend or change a green phase as
+traffic shifts unpredictably across directions. Because every phase change requires a 3\,s yellow
+clearance interval where no cars can pass, keeping green (5\,s) and switching phases (8\,s in
+total) have unequal durations and capacity costs. Fixed-time plans ignore live queues altogether,
+while rule-based heuristics such as Max-Pressure~\cite{varaiya2013} react only to current queue
+differences rather than learning long-term switching trade-offs. Early learning approaches such as
+tabular Q-learning~\cite{abdulhai2003} adapt from experience without a traffic model, but grouping
+continuous queues into coarse bins hides severe congestion during spikes. Deeper controllers such
+as IntelliLight~\cite{wei2018} and 3DQN~\cite{liang2019} keep continuous inputs, yet standard
+formulations apply uniform single-step discounting despite unequal action durations (with 3DQN
+omitting an explicit switching cost), which can trigger excessive switching under heavy traffic,
+and raw north/south/east/west inputs force them to learn the same behaviour separately for each
+direction.
+
+Model-based approaches can become less reliable when traffic arrival patterns change unexpectedly,
+as they depend on an accurate representation of the environment. Policy-gradient and
+actor--critic methods, such as PPO~\cite{schulman2017} and SAC~\cite{haarnoja2018}, also provide
+flexible policy-learning frameworks, but introduce additional policy optimization components that
+are not necessary for this binary keep-or-switch decision. In contrast, off-policy value-based
+deep reinforcement learning, particularly Double DQN~\cite{vanhasselt2016}, directly estimates the
+values of discrete actions and can reuse past experiences through replay, while reducing vanilla
+DQN's Q-value overestimation. It is therefore a practical choice for the proposed control problem.
+Extending Double DQN with a green-vs-red state, duration-aware discounting, and a waiting-time
+reward with switching penalties directly addresses these weaknesses. Specifically, this study asks
+whether modelling unequal action durations and switching costs reduces unnecessary switching and
+improves performance on unseen heavy traffic, and under what conditions learned controllers still
+fail.
+
+\subsection{Research Aims}
+This study pursues three closely connected research aims. First, it aims to design and train a
+deep reinforcement learning controller that reduces average vehicle waiting time by at least 30\%
+compared with a conventional fixed-time signal plan under directional and time-varying traffic.
+Second, it aims to investigate whether duration-aware (Semi-MDP) discounting paired with an
+accrued-delay reward and an explicit switching penalty curtails unnecessary phase changes and
+improves generalization under unseen heavy traffic surges relative to adapted versions of
+published RL controllers. Third, it aims to identify the operating boundaries under which learned
+signal controllers fail, explain the underlying decision mechanisms, and clarify when safety
+fallbacks are required.
+
+\subsection{Proposed Approach and Expected System Output}
+To achieve these aims, we propose \ours{}, which combines three components: a continuous,
+direction-independent state describing the intersection relative to the \emph{currently green}
+and \emph{currently red} approaches; duration-aware discounting weighted by the actual elapsed
+time of each action; and a Double DQN training objective driven by accrued waiting vehicle-seconds
+with explicit switching and anti-starvation penalties. At every decision point, the system reads
+the 10-dimensional intersection state and outputs a single binary signal action: \textsc{Keep}
+(extend the current green by 5\,s) or \textsc{Switch} (3\,s yellow clearance followed by 5\,s of
+green for the perpendicular direction). A hard limit of 60\,s of continuous green ensures that no
+approach waits indefinitely. Across a ten-minute episode, these sequential decisions produce a
+variable-length signal timing plan that adapts continuously to arriving demand.
+
+% =====================================================================
+\section{Related Work}
+% =====================================================================
+
+\subsection{Classical and Model-Based Signal Control}
+Traditional controllers follow hand-designed rules. Fixed-time plans repeat the same cycle all
+day and serve as the standard baseline in most traffic studies. Max-Pressure control, proposed by
+Varaiya~\cite{varaiya2013}, chooses the phase with the largest difference between upstream and
+downstream queues and is proven to maximize throughput when demand is below capacity. Although
+these methods are simple and reliable, they depend on fixed assumptions about traffic and cannot
+learn from experience. The idea of queue \emph{pressure} from Max-Pressure is, however, used as
+one of the state features in our design.
+
+\subsection{Tabular Reinforcement Learning for Signal Control}
+Q-learning, introduced by Watkins and Dayan~\cite{watkins1992}, learns the value of each action in
+each state directly from interaction, without a model of the environment. Abdulhai
+\emph{et al.}~\cite{abdulhai2003} were among the first to apply it to an isolated intersection,
+showing that a controller trained under random arrivals could outperform pre-timed plans. Their
+approach stores values in a table indexed by discretized queue lengths, which is easy to interpret
+but limits how precisely the controller can see heavy traffic. We use an adapted version of this
+method as our tabular baseline.
+
+\subsection{Deep Q-Networks and Their Extensions}
+Mnih \emph{et al.}~\cite{mnih2015} showed that a neural network can approximate Q-values from
+high-dimensional input, using experience replay and a separate target network for stability.
+Van Hasselt \emph{et al.}~\cite{vanhasselt2016} found that standard DQN tends to overestimate
+action values and proposed Double DQN, which uses the online network to select the next action and
+the target network to evaluate it. Wang \emph{et al.}~\cite{wang2016} introduced the dueling
+architecture, which separates the value of a state from the advantage of each action. Our method
+builds on Double DQN, while the dueling architecture appears in the 3DQN baseline.
+
+\subsection{Deep Reinforcement Learning for Traffic Signals}
+Van der Pol and Oliehoek~\cite{vanderpol2016} were among the first to apply deep Q-learning to
+traffic lights, combining delay and switching terms in the reward. Wei \emph{et al.} proposed
+IntelliLight~\cite{wei2018}, which uses binary keep/switch actions and a weighted reward of queue
+length, delay, waiting time and phase changes, and evaluated it on real camera data from Jinan,
+China. Liang \emph{et al.}~\cite{liang2019} proposed 3DQN, a double dueling network trained in SUMO that
+adjusts phase durations across a full signal cycle using discrete duration increments and a
+waiting-time reduction reward. Both methods clearly beat fixed timing, yet both apply uniform
+single-step discounting and 3DQN omits an explicit switching cost. We adapt IntelliLight and the
+core algorithm and reward of 3DQN to our binary keep/switch interface as baselines.
+
+\subsection{Temporally Extended Actions}
+Sutton, Precup and Singh~\cite{sutton1999} formalized \emph{Semi-Markov decision processes}, in
+which actions last for different amounts of time and future rewards are discounted according to
+elapsed time rather than step count. Although this formulation aligns directly with unequal
+keep-green and switch-phase durations, binary-action controllers such as
+IntelliLight~\cite{wei2018} (and our keep/switch adaptation of 3DQN~\cite{liang2019}) still apply
+a uniform single-step discount regardless of whether an action triggers yellow clearance. Rather than claiming a new
+underlying RL algorithm, our contribution integrates duration-aware Semi-MDP discounting into
+Double DQN together with an accrued-delay switching-cost reward and a direction-independent state,
+and evaluates whether this combination reduces over-switching under controlled benchmark
+conditions.
+
+% =====================================================================
+\section{Methodology}
+% =====================================================================
+
+\subsection{Simulation Environment}
+We developed a four-way intersection simulator with 200\,m approach lanes and 0.5\,s physics
+steps (maximum speed 12\,m/s, acceleration 2.2\,m/s$^2$, braking 4.5\,m/s$^2$). Vehicles follow a 1.6\,s desired time headway (motivated by the Highway Capacity
+Manual~\cite{trb2010}), yielding a measured steady saturation discharge of 0.60\,veh/s/lane
+($\approx$2{,}160\,veh/h/lane) and an effective intersection capacity of $\approx$1.00\,veh/s
+across an active opposing pair after start-up lag and 3\,s yellow losses. To make comparisons
+fair, all vehicle arrivals are generated in advance for each scenario and random seed, so every
+controller faces exactly the same traffic. Vehicles that arrive when a lane is full wait in an
+entry buffer and continue to accumulate delay, so no vehicle is ever removed from the statistics.
+The original IntelliLight~\cite{wei2018} and 3DQN~\cite{liang2019} studies used larger simulators with turning movements. In this
+project, we re-implement only their core learning algorithms and reward functions on the same
+two-phase intersection, with identical state inputs and training budgets. This isolates the effect
+of the learning design; it does not reproduce the original papers' full experimental setups.
+
+\subsection{Proposed Model: \ours{}}
+Figure~\ref{fig:pipeline} outlines the \ours{} loop: observe the 10-D state, evaluate
+$Q_{\theta}(s_k, a)$, execute 5\,s \textsc{Keep} or 8\,s \textsc{Switch} (capped at 60\,s green),
+compute accrued-delay reward, and apply the Semi-MDP Double-DQN update.
+
+\begin{figure}[!htbp]
+\centering
+\projectfigure{0.99}{fig0_methodology_pipeline.png}
+\caption{Method flowchart of \ours{}, showing the canonical 10-D state input, variable-duration
+action branching (5\,s \textsc{Keep} vs.\ 8\,s \textsc{Switch}), accrued-delay reward, and
+duration-aware Double-DQN update.}
+\label{fig:pipeline}
+\end{figure}
+
+\textbf{Why Double DQN is selected.} Within value-based deep RL, we select
+Double DQN~\cite{vanhasselt2016} over vanilla DQN~\cite{mnih2015} and dueling
+Q-networks~\cite{wang2016} for three practical reasons. First, decoupling action selection
+($Q_\theta$) from evaluation ($Q_{\theta^-}$) suppresses vanilla DQN's upward overestimation bias,
+which is critical when comparing 5\,s \textsc{Keep} and 8\,s \textsc{Switch} actions whose values
+sit close together near the switching boundary. Second, off-policy experience replay maximizes
+sample efficiency over our binary action space within a 450-episode CPU budget. Third, a compact
+two-layer MLP avoids the extra parameters and higher validation variance observed in dueling
+Q-networks (3DQN) in Figure~\ref{fig:learning}.
+
+\textbf{State.} The state is a 10-dimensional continuous vector. For both the currently green and
+the currently red approach pair it contains the queue length, the number of approaching vehicles,
+the maximum waiting time and the total waiting time. It also includes the elapsed green time and
+the queue pressure (red queue minus green queue). Because features are expressed relative to the
+active phase instead of compass direction, the same learned behaviour applies in both
+orientations.
+
+\textbf{Reward.} For each decision $k$, the reward counts every second of waiting caused during
+that decision, including the yellow interval, and adds penalties for switching and for letting
+any vehicle wait longer than 60\,s:
+\begin{equation}
+r_k = -\frac{1}{50}\sum_{\tau \in k} q(\tau)\,\delta\tau \;-\; 0.5\,\mathbb{I}[\text{switch}]
+\;-\; 0.05\max(0,\ w_{\max}-60),
+\end{equation}
+where $q(\tau)$ counts waiting vehicles per $\delta\tau = 0.5$\,s sub-step, $w_{\max}$ is the
+longest wait, and dividing by 50 (10 cars over 5\,s) normalizes delay to $O(1)$ alongside the
+$-0.5$ switch penalty.
+
+\textbf{Duration-aware learning target.} Because \textsc{Keep} lasts 5\,s and \textsc{Switch}
+lasts 8\,s, the discount applied to the next state depends on the duration $\Delta t_k$ of the
+action:
+\begin{equation}
+y_k = r_k + \gamma^{\Delta t_k/5}\, Q_{\theta^-}\!\left(s_{k+1},\ \arg\max_{a'} Q_\theta(s_{k+1},a')\right),
+\qquad \gamma = 0.95,
+\end{equation}
+so a \textsc{Keep} is discounted by $\gamma^{1.0}$ and a \textsc{Switch} by $\gamma^{1.6}$. The
+online network $Q_\theta$ selects the next action and the target network $Q_{\theta^-}$ evaluates
+it, following Double DQN~\cite{vanhasselt2016}.
+
+\textbf{Network and training.} The network is a multilayer perceptron with two hidden layers of 64
+ReLU units and two outputs (one Q-value per action). It is optimized with Adam using a
+\textbf{learning rate of $\boldsymbol{10^{-3}}$} and a Smooth-L1 (Huber) loss, which is less
+sensitive to occasional large temporal-difference errors than a squared loss. Transitions are
+stored in a 40{,}000-transition replay buffer, and learning starts once 400 transitions have been
+collected. Mini-batches of 64 are then sampled at random. The target network follows the online
+network through soft updates, $\theta^- \leftarrow \tau\theta + (1-\tau)\theta^-$ with
+$\tau = 0.01$. Exploration uses $\epsilon$-greedy action selection, with $\epsilon$ decreasing
+linearly from 1.0 to 0.04 over the first 270 episodes (60\% of training). Training runs for 450
+episodes on the balanced, asymmetric and wave-shift scenarios. Every 20 episodes, the policy is
+evaluated on separate validation seeds (9001--9003), and the checkpoint with the lowest validation
+waiting time is kept. To keep the comparison fair, the deep RL baselines use the same learning
+rate, network width, buffer and episode budget. Table~\ref{tab:hyper} lists all settings.
+
+\begin{table}[H]
+\centering\small
+\caption{Training hyperparameters.}
+\label{tab:hyper}
+\begin{tabular}{@{}l c c@{}}
+\toprule
+\textbf{Hyperparameter} & \textbf{Deep RL} & \textbf{Tabular Q-Learning} \\
+\midrule
+Learning rate & $10^{-3}$ (Adam, constant) & $\alpha$: $0.18 \rightarrow 0.02$ (linear decay) \\
+Discount factor $\gamma$ & 0.95 (IntelliLight: 0.90) & 0.95 \\
+Network / table & $10 \to 64 \to 64 \to 2$, ReLU & $576$ states $\times$ 2 actions \\
+Loss & Smooth-L1 (Huber) & TD update \\
+Replay buffer / batch size & 40{,}000 / 64 & -- \\
+Target update & soft, $\tau = 0.01$ & -- \\
+Exploration $\epsilon$ & $1.0 \rightarrow 0.04$ over 270 episodes & $1.0 \rightarrow 0.04$ over 390 episodes \\
+Training episodes & 450 & 600 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Baseline and Comparison Models}
+The \textbf{simple baseline} is a \textbf{fixed-time} controller with a 25\,s/25\,s cycle, which
+represents the standard practice at most intersections. To position the proposed method against
+prior learning approaches, we also compare it with three adapted published controllers and one
+ablation, summarized in Table~\ref{tab:models}. The tabular Q-learning baseline receives the same
+reward and duration-aware discount as our model, so its comparison isolates the effect of state
+discretization. The myopic ablation uses $\gamma = 0$ to test whether looking ahead is necessary.
+
+\begin{table}[H]
+\centering\small
+\caption{Controllers compared in this study.}
+\label{tab:models}
+\begin{tabular}{@{}l l l l@{}}
+\toprule
+\textbf{Controller} & \textbf{Learner} & \textbf{Discount} & \textbf{Reward} \\
+\midrule
+Fixed-Time (simple baseline) & none (25\,s/25\,s) & -- & -- \\
+Q-Learning~\cite{abdulhai2003} & tabular, $576\times2$ & $\gamma^{\Delta t/5}$ & same as ours \\
+IntelliLight~\cite{wei2018} & DQN & fixed, 0.90 & $-(0.25L+0.25D+0.25W+0.5C)$ \\
+3DQN~\cite{liang2019} & Double Dueling DQN & fixed, 0.95 & $(W_{t-1}-W_t)/50$ \\
+\textbf{\ours{} (proposed)} & Double DQN & $\boldsymbol{\gamma^{\Delta t/5}}$ & delay + switch + starvation \\
+DQN-Myopic (ablation) & Double DQN & 0 & delay only \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\vspace{2pt}
+$L$ is normalized queue length,
+$D$ is the lane delay ratio, $W$ is normalized total
+waiting time, and $C \in \{0,1\}$ indicates a phase switch. In 3DQN, $W_{t-1}$
+and $W_t$ denote the total waiting times before and after the step.\par
+
+% =====================================================================
+\section{Evaluation Plan}
+% =====================================================================
+After training, each policy is frozen and evaluated without exploration on 20 random seeds
+(1000--1019) that were never used in training or validation. Each controller is tested on five
+ten-minute scenarios, giving 600 episodes in total. Three scenarios match the training regimes
+but use new seeds: \emph{balanced} traffic (0.16 vehicles/s per lane), an \emph{asymmetric} rush
+hour (heavy north--south and light east--west traffic) and a \emph{wave shift}, in which the
+dominant flow moves from north--south to east--west and back. Two further scenarios were never
+seen during training. The \emph{heavy surge} scenario contains short, intense directional spikes.
+The \emph{oversaturated} scenario has a total arrival rate of 1.60 vehicles/s, above the
+intersection's capacity of about 1.00 vehicles/s ($V/C > 1$).
+
+The primary metric is the \textbf{average vehicle waiting time}. We also report the worst-case
+waiting time, peak queue length, clearance rate (vehicles served divided by vehicles arrived) and
+number of phase switches across the 20 seeds. Because all controllers face identical arrival
+streams on each seed, we report 95\% confidence intervals and test
+pairwise differences against \ours{} using two-sided paired $t$-tests and non-parametric Wilcoxon
+signed-rank tests ($\alpha = 0.05$). Before running
+the experiments, we set three quantitative targets. The first target is at least a 30\%
+reduction in average waiting time compared with fixed timing on the asymmetric and wave-shift
+scenarios. The second is to outperform all three adapted RL controllers on the unseen heavy-surge
+scenario. The third is to keep the clearance rate at or above 95\% and the worst-case wait below
+90\,s on all four operational scenarios.
+
+% =====================================================================
+\section{Results and Discussion}
+% =====================================================================
+
+\subsection{Training Behaviour}
+Figure~\ref{fig:learning} shows how each learned controller improved during training. In the
+left panel (30-episode moving average), the training waiting time starts at about 30--35\,s,
+when actions are almost entirely random ($\epsilon \approx 1$), and falls steadily as exploration
+decreases. \ours{} and IntelliLight descend fastest, reaching about 9\,s by episode 150 and about 7\,s by
+episode 200. 3DQN is
+slower, and tabular Q-Learning is slowest; it needs its extra 150 episodes to settle near 6\,s,
+because it learns each table entry separately and cannot generalize between similar states. The
+right panel shows validation waiting time on unseen seeds. After about 60 episodes, \ours{}
+stays in a narrow 4.9--5.7\,s band and achieves the best validation score (4.90\,s), compared with IntelliLight
+(5.06\,s), 3DQN (5.08\,s) and Q-Learning (5.26\,s). 3DQN shows large validation spikes (up to
+10\,s around episodes 160--200 and 7\,s around episode 400), indicating that its policy is less
+stable from one checkpoint to the next. With a learning rate of $10^{-3}$, all deep models
+converged within the 450-episode budget without divergence. This supports the choice of a
+moderate constant learning rate combined with soft target updates.
+
+\begin{figure}[H]
+\centering
+\projectfigure{0.92}{fig1_learning_curves.png}
+\caption{Learning curves. Left: training waiting time (30-episode moving average). Right:
+validation waiting time on held-out seeds (3 regimes $\times$ 3 seeds), evaluated every 20
+episodes (every 25 for Q-Learning).}
+\label{fig:learning}
+\end{figure}
+
+\subsection{Overall Results}
+Table~\ref{tab:main} and Figure~\ref{fig:compare} report the primary metric---average vehicle
+waiting time across 20 held-out paired seeds. All learned controllers strongly outperform fixed
+timing across the four operational scenarios. \ours{} achieves the lowest waiting time in three of
+the four operational scenarios and the lowest overall operational mean (6.25\,$\pm$\,0.34\,s,
+compared with 6.82\,s for IntelliLight, 7.47\,s for 3DQN, and 7.64\,s for Q-Learning).
+
+\begin{table}[H]
+\centering\small
+\caption{Average vehicle waiting time (s) as mean $\pm$ 95\% confidence interval over 20 paired
+seeds ($\text{df}=19$). Percentage change relative to Fixed-Time is shown for \ours{}; best value
+per row in \textbf{bold}.}
+\label{tab:main}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}l c c c c c@{}}
+\toprule
+\textbf{Scenario} & \textbf{Fixed-Time} & \textbf{Q-Learning} & \textbf{IntelliLight} & \textbf{3DQN} & \textbf{\ours{} (ours)} \\
+\midrule
+Balanced          & 8.45 $\pm$ 0.28  & 5.80 $\pm$ 0.20 & 5.90 $\pm$ 0.21 & 5.47 $\pm$ 0.22 & \textbf{5.42 $\pm$ 0.18} ($-35.9\%$) \\
+Asymmetric        & 23.20 $\pm$ 3.23 & 4.69 $\pm$ 0.20 & 4.73 $\pm$ 0.25 & 4.60 $\pm$ 0.25 & \textbf{4.48 $\pm$ 0.24} ($-80.7\%$) \\
+Wave shift        & 15.58 $\pm$ 1.01 & 4.90 $\pm$ 0.29 & 4.76 $\pm$ 0.24 & \textbf{4.71 $\pm$ 0.26} & 4.76 $\pm$ 0.19 ($-69.4\%$) \\
+Heavy surge (unseen) & 19.56 $\pm$ 1.57 & 15.15 $\pm$ 1.60 & 11.89 $\pm$ 1.42 & 15.13 $\pm$ 2.13 & \textbf{10.36 $\pm$ 1.04} ($-47.0\%$) \\
+\midrule
+Operational mean (4) & 16.70 $\pm$ 1.07 & 7.64 $\pm$ 0.45 & 6.82 $\pm$ 0.43 & 7.47 $\pm$ 0.63 & \textbf{6.25 $\pm$ 0.34} ($-62.5\%$) \\
+\midrule
+Oversaturated ($V/C>1$) & \textbf{57.99 $\pm$ 4.29} & 58.73 $\pm$ 4.09 & 99.89 $\pm$ 6.74 & 78.90 $\pm$ 5.10 & 87.04 $\pm$ 7.34 ($+50.1\%$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Statistical significance (Targets~1 and~2).} On the asymmetric and wave-shift scenarios,
+\ours{} cuts waiting time by 80.7\% ($-18.72 \pm 3.15$\,s) and 69.4\% ($-10.82 \pm 1.03$\,s)
+relative to Fixed-Time (both $p < 0.001$, paired $t$-test and Wilcoxon), more than doubling the
+30\% target and fulfilling our first research aim. On the unseen heavy surge (Target~2), \ours{}
+(10.36\,$\pm$\,1.04\,s) significantly outperforms Fixed-Time ($-9.20 \pm 1.02$\,s, $p < 0.001$),
+Q-Learning ($-4.79 \pm 1.11$\,s, $p < 0.001$), 3DQN ($-4.76 \pm 1.44$\,s, $p < 0.001$), and
+IntelliLight ($-1.53 \pm 0.87$\,s, paired $t$-test $p = 0.0016$, Wilcoxon $p = 0.0023$). Paired
+across all four operational scenarios, \ours{} beats every baseline at $p < 0.001$. On the seen
+scenarios alone, the small differences between \ours{} and 3DQN are not statistically significant
+(wave shift: $p = 0.66$; balanced: $p = 0.61$; asymmetric: $p = 0.12$), whereas \ours{}
+significantly outperforms Q-Learning and IntelliLight on balanced and asymmetric traffic
+($p < 0.03$). Under oversaturated demand ($V/C > 1$), Fixed-Time significantly outperforms
+\ours{} ($+29.05 \pm 3.55$\,s, $p < 0.001$).
+
+\begin{figure}[H]
+\centering
+\projectfigure{0.90}{fig2_scenario_comparison.png}
+\caption{Operational benchmark across 20 paired seeds. Left: average vehicle waiting time
+(mean $\pm$ standard deviation, with percentage reductions vs.\ Fixed-Time annotated for \ours{}).
+Right: mean peak total queue length (vehicles) across the same four operational scenarios.}
+\label{fig:compare}
+\end{figure}
+
+\textbf{Worst-case waiting time and clearance rate (Target~3).} Because average waiting time alone
+can hide side-street starvation or dropped throughput, Table~\ref{tab:secondary} reports the mean
+worst-case waiting time and clearance rate for every controller. \ours{} achieves the best
+operational mean worst-case wait (37.7\,s) and clearance rate (95.8\%), and is the \emph{only}
+controller to meet Target~3 ($\geq 95\%$ clearance and $<90$\,s worst-case wait) across all four
+operational regimes (95.4--96.3\% clearance, 25.9--53.3\,s max wait). Every baseline falls below
+94\% clearance during the unseen heavy surge, with 3DQN dropping to 88.9\%.
+
+\begin{table}[H]
+\centering\small
+\caption{Worst-case waiting time (s) / clearance rate (\%) over 20 paired seeds. Best clearance
+per row in \textbf{bold}. Target~3 requires $<90$\,s worst-case wait and $\geq 95\%$ clearance on
+all four operational scenarios.}
+\label{tab:secondary}
+\setlength{\tabcolsep}{3.8pt}
+\begin{tabular}{@{}l c c c c c@{}}
+\toprule
+\textbf{Scenario} & \textbf{Fixed-Time} & \textbf{Q-Learning} & \textbf{IntelliLight} & \textbf{3DQN} & \textbf{\ours{} (ours)} \\
+\midrule
+Balanced             & 31.2\,s / 95.4\%  & 32.0\,s / \textbf{95.8\%} & 29.9\,s / 95.6\% & 24.8\,s / 95.5\% & 25.9\,s / \textbf{95.8\%} \\
+Asymmetric           & 75.5\,s / 87.1\%  & 52.9\,s / 95.6\% & 39.2\,s / \textbf{95.7\%} & 50.5\,s / 95.6\% & 35.6\,s / 95.4\% \\
+Wave shift           & 57.9\,s / 93.3\%  & 56.0\,s / 95.5\% & 38.8\,s / \textbf{95.6\%} & 47.4\,s / 95.5\% & 36.0\,s / 95.5\% \\
+Heavy surge (unseen) & 77.9\,s / 93.1\%  & 76.9\,s / 92.5\% & 50.2\,s / 93.6\% & 68.6\,s / 88.9\% & 53.3\,s / \textbf{96.3\%} \\
+\midrule
+Operational mean (4) & 60.6\,s / 92.2\%  & 54.5\,s / 94.9\% & 39.5\,s / 95.1\% & 47.8\,s / 93.9\% & \textbf{37.7\,s / 95.8\%} \\
+\midrule
+Oversaturated ($V/C>1$) & 151.7\,s / 72.5\% & 156.8\,s / \textbf{77.4\%} & 281.2\,s / 44.9\% & 226.1\,s / 58.1\% & 258.1\,s / 48.6\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Demonstration: How the Controller Behaves}
+To show \emph{how} the learned policy produces these numbers, we built a side-by-side animated
+demonstration. In it, the fixed-time baseline (left) and \ours{} (right) are driven by exactly the
+same vehicle arrivals (seed 1000). Each vehicle is coloured by its current waiting time (green
+$<5$\,s, yellow 5--18\,s, orange 18--35\,s, red $>35$\,s). A panel in each view shows the
+signal state, queue lengths, average wait, vehicles cleared and number of switches. Red badges
+beside a road (e.g., ``S\,+6'') count vehicles still waiting in the entry buffer because the lane
+is full. Figure~\ref{fig:demo} shows a frame from the asymmetric rush-hour demonstration at
+$t = 350$\,s.
+
+\begin{figure}[H]
+\centering
+\projectfigure{0.95}{demo_snapshot_asymmetric.png}
+\caption{Demonstration frame from the asymmetric rush hour at $t=350$\,s (same arrivals for both
+controllers). Left: Fixed-Time, with a 27-vehicle north--south queue, mostly orange and red.
+Right: \ours{}, with 1 vehicle queued and almost all vehicles green.}
+\label{fig:demo}
+\end{figure}
+
+Both controllers happen to show a north--south green in this frame, but the situations are very
+different. Under fixed timing, the busy north--south road receives the same 25\,s of green as the
+light east--west road. During each east--west phase, north--south vehicles keep arriving, so by
+$t = 350$\,s there are 27 vehicles queued north--south, most of them orange or red, plus 6 more in
+the southern entry buffer. The average wait so far is 20.5\,s, and 193 vehicles have been served.
+Under \ours{}, the policy tends to extend the north--south green while vehicles keep arriving,
+and gives the east--west road a short green once a few cars have gathered there. The north--south queue
+is therefore cleared almost continuously: only 1 vehicle is queued, nearly every vehicle is green,
+the average wait is 4.2\,s, and 231 vehicles have been served. Note that \ours{} has actually
+switched \emph{more} often at this point (18 vs.\ 12). The benefit does not come from switching
+less in general; it comes from switching at the \emph{right} moments, sized to the demand. Over the
+full ten minutes of this episode, the average wait is 28.32\,s for fixed timing and 4.71\,s for
+\ours{}. The same demonstration is also provided for the wave-shift scenario (15.66\,s vs.\
+4.55\,s) and for the oversaturated failure case (Section~\ref{sec:worse}) as accompanying videos,
+alongside an interactive 3D web prototype (Three.js) that replays all five scenarios side by side
+with live $Q(s,\textsc{Keep})$ and $Q(s,\textsc{Switch})$ readouts.
+
+\subsection{Where and Why the Proposed Method Is Better}
+On seen scenarios, RL controllers differ by under 0.5\,s (3DQN edges out \ours{} on wave shift,
+4.71\,s vs.\ 4.76\,s). The clear difference emerges on the unseen heavy surge (Aim~2).
+Figure~\ref{fig:policy} maps each policy's decision boundary: without a switching cost or
+duration-aware discounting, 3DQN keeps green only when the green-side queue is already large
+($\geq 10$ even at zero red queue) and the red-side queue is small ($< 9$). Under surge traffic
+it switched 39.3 times, losing roughly two minutes to yellow intervals (88.9\% clearance). \ours{}
+learned a much wider ``keep'' region (from $\approx 4$ green-side cars and up to 13--17 red-side
+cars), switching only 24.5 times (96.3\% clearance). Tabular Q-learning shares our reward and
+discount yet reaches only 15.15\,s because its top queue bin conflates 10 and 28 waiting cars.
+Finally, the myopic ablation ($\gamma = 0$) rarely paid the immediate yellow cost, switching only
+10.5 times and starving cross-traffic (27.36\,s average, 97\,s max wait), confirming that
+lookahead is essential.
+
+\begin{figure}[H]
+\centering
+\projectfigure{0.86}{fig5_policy_heatmap.png}
+\caption{Learned keep/switch decisions as a function of green-side and red-side queue length.
+\ours{} keeps the green over a much wider region than 3DQN.}
+\label{fig:policy}
+\end{figure}
+
+\subsection{Where and Why the Proposed Method Is Worse}\label{sec:worse}
+Our third research aim concerns identifying where learned controllers fail and why. Under oversaturated demand, every deep RL
+controller performed worse than fixed timing (57.99\,s): \ours{} reached 87.04\,s with 56.0
+switches, 3DQN 78.90\,s and IntelliLight 99.89\,s (Figure~\ref{fig:failure}). When both directions
+are saturated at the same time, every state falls into the ``both queues long'' corner of
+Figure~\ref{fig:policy}, a region the controllers rarely or never visited during training. The
+policies then keep switching back and forth and waste the little capacity available on yellow
+time. Since no timing plan can serve more vehicles than the intersection can physically discharge,
+the best strategy in this situation is long and stable cycles, which fixed timing provides by
+default with only 21 switches. The oversaturated demonstration video makes this visible: by
+$t = 480$\,s, fixed timing has switched 17 times and holds 64 north--south and 74 east--west
+vehicles in queue, whereas \ours{} has switched 43 times and holds 117 and 124. Over that
+episode, the average wait is 60.64\,s for fixed timing and 92.19\,s for \ours{}. This is a real limitation of the proposed method. It shows that the
+controller should be paired with a safety rule when demand exceeds capacity.
+
+\begin{figure}[H]
+\centering
+\projectfigure{0.88}{fig4_failure_analysis.png}
+\caption{Failure and ablation analysis. Left: unseen heavy-surge average waiting time
+(mean $\pm$ standard deviation over 20 seeds), annotated with mean phase switches (\texttt{sw}) and
+worst-case wait (\texttt{maxW}), including the \textsc{DQN-Myopic} ($\gamma=0$) ablation. Right:
+total queued vehicles over simulation time under oversaturated demand ($V/C > 1$, representative
+seed; legend shows episode average wait), illustrating queue divergence across all deep RL models.}
+\label{fig:failure}
+\end{figure}
+
+% =====================================================================
+\section{Conclusion and Future Work}
+% =====================================================================
+We proposed \ours{}, a duration-aware Double DQN signal controller that cuts waiting time by up
+to 80.7\% over fixed timing and achieves the lowest operational mean wait (6.25\,s) and best
+unseen heavy-surge performance (10.36\,s, 96.3\% clearance) against adapted Q-learning,
+IntelliLight, and 3DQN. Its main limitation is oversaturated demand ($V/C > 1$), where frequent
+switching underperforms fixed cycles. Future work will add an oversaturation fallback detector,
+train on oversaturated regimes, test continuous-action RL (PPO~\cite{schulman2017},
+SAC~\cite{haarnoja2018}), and extend to turning movements and SUMO networks with Bangkok data.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+
+\end{document}
